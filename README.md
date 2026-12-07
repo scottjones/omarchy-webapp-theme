@@ -6,9 +6,9 @@ theme: painting their surfaces with your terminal's palette and flipping their
 Light/Dark mode whenever you switch omarchy themes, so they visually blend into
 the rest of your desktop.
 
-Built and tested on Brave on Arch Linux + Omarchy. Works on Brave Origin,
-Chrome, Chromium, Edge, and Helium (helium-browser-bin) — the fork Omarchy's
-web apps use by default.
+Built and tested on Google Chrome (Omarchy 4.6's default browser) and Brave on
+Arch Linux + Omarchy. Works on Chrome, Chromium, Brave, Brave Origin, Edge, and
+Helium (`helium-browser-bin`).
 
 > Known as `omarchy-slack-theme` through 0.2.x, back when Slack was the only
 > pack.
@@ -93,12 +93,14 @@ yay -S omarchy-webapp-theme
 omarchy-webapp-theme-setup
 ```
 
-The package registers the native-messaging host system-wide, so there's no
-per-browser setup. `omarchy-webapp-theme-setup` does the two things a package
-can't — installing the omarchy `theme-set` hook and adding `--load-extension` —
-because both live under `$HOME`. It takes the same `--no-flags` and
-`--uninstall` flags as `install.sh` below; they're the same script. (Upgrading
-from `omarchy-slack-theme`? The setup cleans up the old name's wiring too.)
+The package registers the native-messaging host and Google Chrome's external
+extension descriptor system-wide, so there's no per-browser Chrome setup.
+`omarchy-webapp-theme-setup` does the per-user things a package can't —
+installing the omarchy `theme-set` hook and adding `--load-extension` for
+Chromium, Brave, Edge, and Helium — because both live under `$HOME`. It takes
+the same `--no-flags` and `--uninstall` flags as `install.sh` below; they're the
+same script. (Upgrading from `omarchy-slack-theme`? The setup cleans up the old
+name's wiring too.)
 
 Then fully quit your browser and open any supported site — `app.slack.com`,
 `web.whatsapp.com`, `github.com`, `linear.app`, `discord.com`,
@@ -120,24 +122,29 @@ There's no extension ID to copy. `extension/manifest.json` pins the ID with a
 The script does three things:
 
 1. Registers the native-messaging host in every Chromium-family profile dir
-   (Chromium, Chrome ×3, Brave ×3, Brave Origin ×3, Edge ×2).
+   (Chromium, Chrome ×3, Brave ×3, Brave Origin ×3, Edge ×2, Helium).
 2. Symlinks the omarchy `theme-set` hook into `hooks/theme-set.d/` (your own
    hooks there are left alone).
-3. Adds `--load-extension` to the flags files of the browsers you actually have
-   installed, so the extension loads without Developer mode.
+3. Wires extension loading for the browsers you actually have installed:
+   - **Google Chrome** ignores `--load-extension`, so it registers our signed
+     CRX via `/usr/share/google-chrome/extensions/egagnaecglnnmbbnpbbccgajinplhckp.json`
+     (prompts for `sudo` in a checkout; owned by pacman in the AUR package).
+   - **Chromium, Brave, Brave Origin, Edge, and Helium** get `--load-extension`
+     in their `~/.config/<browser>-flags.conf`, so the unpacked extension loads
+     without Developer mode.
 
-Then **fully quit your browser** (`pkill brave` — closing the window isn't
-enough) and open a supported site.
+Then **fully quit your browser** (`pkill chrome` or `pkill brave` — closing the
+window isn't enough) and open a supported site.
 
 > **Upgrading from a manual install?** Remove the copy you loaded via
-> **Load unpacked** first. It shares the now-pinned ID with the
-> `--load-extension` copy, and only one of the two will load.
+> **Load unpacked** first. It shares the now-pinned ID with the installed copy,
+> and only one of the two will load.
 
 Options:
 
 | Flag | Effect |
 | --- | --- |
-| `--no-flags` | Skip the flags-file edits; load `extension/` by hand instead. |
+| `--no-flags` | Skip browser registration (flags files and Google Chrome's external extension JSON); load `extension/` by hand instead. |
 | `--uninstall` | Reverse all three steps. |
 
 ## Per-site setup
@@ -246,6 +253,12 @@ extension/
 ├── hey.js                          # the HEY pack (email + calendar): --rgb-/--color- tokens
 └── inject-prefers-color-scheme.js  # MAIN-world: matchMedia polyfill + React-click bridge
 
+crx/
+└── omarchy-webapp-theme.crx        # signed CRX for Google Chrome (ignores --load-extension)
+
+scripts/
+└── pack-crx.sh                     # maintainer helper to repack crx/ with the private .pem
+
 native-host/
 ├── omarchy-webapp-theme-host       # bash; pushes length-prefixed JSON over stdio
 └── com.omarchy.webapp_theme.json.template
@@ -253,7 +266,7 @@ native-host/
 hooks/
 └── omarchy-webapp-theme            # theme-set hook; SIGUSRs every running host
 
-install.sh                          # host manifests + hook + --load-extension wiring
+install.sh                          # host manifests + hook + Chrome CRX / --load-extension wiring
 ```
 
 ## License

@@ -108,4 +108,12 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 chrome.runtime.onInstalled.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
 
+// Because the persistent native-messaging port keeps this service worker alive,
+// Chrome defers external_crx updates until idle/restart unless we reload on
+// onUpdateAvailable. Reloading closes the port (so the old host exits cleanly)
+// and boots the new version immediately.
+chrome.runtime.onUpdateAvailable.addListener(() => {
+  chrome.runtime.reload();
+});
+
 connect();

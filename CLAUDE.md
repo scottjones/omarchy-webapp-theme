@@ -250,16 +250,39 @@ script.
   at that size), and a deliberately **wide** light→dark swatch ramp, because
   monochrome separates by value and value survives downscaling much worse than
   hue — a narrow ramp merged into one green block at 16px.
+- `crx/omarchy-webapp-theme.crx` — signed CRX for **Google Chrome** (Omarchy
+  4.6's default browser). Branded Google Chrome ignores `--load-extension`, and
+  on Linux skips per-user `External Extensions` (chromium-only in
+  `chrome_paths.cc`), so Chrome loads the extension via
+  `/usr/share/google-chrome/extensions/egagnaecglnnmbbnpbbccgajinplhckp.json`
+  with `external_crx` + `external_version`. Verified on Chrome 158: installs
+  enabled immediately with zero disable reasons, upgrades automatically on
+  startup when `external_version` increases (and `background.js`'s
+  `onUpdateAvailable` reloads straight into it), and avoids
+  `/etc/opt/chrome/policies/managed/` completely — zero risk of clobbering
+  Omarchy's `omarchy-extensions.json` (`ExtensionSettings`) or any user's
+  `ExtensionInstallForcelist`. Signed with the same private `.pem` whose public
+  half is in `extension/manifest.json`, keeping the single pinned ID
+  `egagnaecglnnmbbnpbbccgajinplhckp` everywhere.
+- `scripts/pack-crx.sh` — maintainer helper to repack
+  `crx/omarchy-webapp-theme.crx` from `extension/` using the gitignored private
+  `.pem` (strips `key` from the staged manifest before `--pack-extension`,
+  verifies the key's derived ID matches `extension/manifest.json`, and refuses
+  to repack changed contents without a version bump unless `--force` is passed).
 - `native-host/` — `omarchy-webapp-theme-host` (bash; emits length-prefixed JSON
   over stdio) + the native-messaging manifest template.
 - `hooks/omarchy-webapp-theme` — omarchy `theme-set` hook. Signals SIGUSR1 to
   every running host via pidfiles in `$XDG_RUNTIME_DIR/omarchy-webapp-theme/`.
 - `install.sh` — takes no extension ID. Refuses on pre-Omarchy-4 (no
   `~/.local/state/omarchy/current`). Otherwise writes host manifests to every
-  Chromium-family profile dir, symlinks the hook into `hooks/theme-set.d/`, and
-  adds `--load-extension` to the flags confs of installed browsers. `--no-flags`,
-  `--uninstall`. **Brave Origin is a separate browser, not a Brave channel** —
-  its own package (`brave-origin-bin`), binary, `brave-origin-flags.conf`, and
+  Chromium-family profile dir, symlinks the hook into `hooks/theme-set.d/`,
+  adds `--load-extension` to the flags confs of installed Chromium/Brave/Edge/
+  Helium browsers (and strips any stale `--load-extension` left in Chrome's
+  flags confs), and registers `/usr/share/google-chrome/extensions/<id>.json`
+  for Google Chrome (overrideable with `CHROME_EXT_DIR` for headless tests;
+  owned by pacman in the AUR package). `--no-flags`, `--uninstall`. **Brave
+  Origin is a separate browser, not a Brave channel** — its own package
+  (`brave-origin-bin`), binary, `brave-origin-flags.conf`, and
   `BraveSoftware/Brave-Origin` profile root; all three of its channels are in
   both lists. It reads system-wide hosts from `/etc/chromium` and
   `/etc/opt/chrome`, so a *packaged* install needs no per-user manifest there.

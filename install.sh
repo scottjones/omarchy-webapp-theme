@@ -1,13 +1,15 @@
 #!/bin/bash
 # Wire up the Omarchy Web App Theme extension for the current user: the omarchy
-# theme-set hook, the browser --load-extension flag, and — outside a packaged
-# install — the native-messaging host manifests.
+# theme-set hook, the browser --load-extension flag (or Google Chrome external
+# extension JSON outside a packaged install), and — outside a packaged install —
+# the native-messaging host manifests.
 #
 # Usage:
 #   ./install.sh [--no-flags] [--uninstall]
 #
-#   --no-flags   Skip editing ~/.config/<browser>-flags.conf. Use this if you'd
-#                rather load the extension by hand via Developer mode.
+#   --no-flags   Skip browser registration (flags files and Google Chrome's
+#                external extension JSON). Use this if you'd rather load the
+#                extension by hand via Developer mode.
 #   --uninstall  Reverse everything this script installs.
 #
 # No extension ID argument: extension/manifest.json pins the ID with a "key",
@@ -34,33 +36,44 @@ if [[ -f "$REPO/native-host/omarchy-webapp-theme-host" ]]; then
   HOST_TEMPLATE="$REPO/native-host/com.omarchy.webapp_theme.json.template"
   HOOK_SCRIPT="$REPO/hooks/omarchy-webapp-theme"
   EXT_DIR="$REPO/extension"
+  CRX_FILE="$REPO/crx/omarchy-webapp-theme.crx"
 elif [[ -d $SHARE_DIR ]]; then
-  # Packaged: pacman owns the host binary and the system-wide manifests under
-  # /etc, so all that's left for us is the per-user wiring.
+  # Packaged: pacman owns the host binary, the system-wide native-messaging
+  # manifests under /etc, and Google Chrome's external extension JSON under
+  # /usr/share/google-chrome/extensions, so all that's left is per-user wiring.
   PACKAGED=1
   HOST_SCRIPT="/usr/bin/omarchy-webapp-theme-host"
   HOST_TEMPLATE=""
   HOOK_SCRIPT="$SHARE_DIR/hooks/omarchy-webapp-theme"
   EXT_DIR="$SHARE_DIR/extension"
+  CRX_FILE="$SHARE_DIR/crx/omarchy-webapp-theme.crx"
 else
   echo "Error: can't find the extension files (looked beside $SELF and in $SHARE_DIR)." >&2
   exit 1
 fi
 
 HOST_NAME="com.omarchy.webapp_theme"
+CHROME_EXT_DIR="${CHROME_EXT_DIR:-/usr/share/google-chrome/extensions}"
 
-# The pinned extension ID, read back from whichever manifest this mode has so
-# it stays single-sourced rather than duplicated here. Purely cosmetic — it's
-# only used in the closing message — so a missing file must not be fatal.
-ext_id() {
-  local src
+# The pinned 32-char extension ID, read back from whichever manifest this mode
+# has so it stays single-sourced rather than duplicated here.
+pinned_ext_id() {
+  local src id
   for src in "${HOST_TEMPLATE:-}" \
+    "/etc/opt/chrome/native-messaging-hosts/$HOST_NAME.json" \
     "/etc/chromium/native-messaging-hosts/$HOST_NAME.json"; do
     [[ -n $src && -f $src ]] || continue
-    grep -o 'chrome-extension://[a-p]*' "$src" | head -1 | sed 's|chrome-extension://||'
-    return 0
+    id=$(grep -o 'chrome-extension://[a-p]*' "$src" | head -1 | sed 's|chrome-extension://||')
+    if [[ $id =~ ^[a-p]{32}$ ]]; then
+      printf '%s' "$id"
+      return 0
+    fi
   done
-  printf 'the pinned ID'
+  return 1
+}
+
+ext_id() {
+  pinned_ext_id || printf 'the pinned ID'
 }
 MARKER="omarchy-webapp-theme"
 
@@ -123,10 +136,12 @@ BROWSER_PROFILE_DIRS=(
 # Helium (helium-browser-bin) is a Chromium fork wrapped by /usr/bin/helium-browser,
 # whose wrapper reads ~/.config/helium-browser-flags.conf and execs the fork —
 # so the conf name here is helium-browser while its profile dir is net.imput.helium.
+#
+# Google Chrome is deliberately NOT in this list: branded Google Chrome ignores
+# --load-extension entirely. On Linux it loads our signed CRX via an external
+# extension JSON in /usr/share/google-chrome/extensions/ instead (see below).
 FLAGS_TARGETS=(
   "chromium:chromium"
-  "chrome:google-chrome-stable google-chrome"
-  "google-chrome:google-chrome-stable google-chrome"
   "brave:brave brave-browser"
   "brave-beta:brave-beta brave-browser-beta"
   "brave-nightly:brave-nightly brave-browser-nightly"
@@ -136,6 +151,11 @@ FLAGS_TARGETS=(
   "microsoft-edge-stable:microsoft-edge-stable microsoft-edge"
   "helium-browser:helium-browser"
 )
+
+CHROME_BINS="google-chrome-stable google-chrome google-chrome-beta google-chrome-unstable"
+# Older versions of this script wrote --load-extension into Chrome's flags confs
+# before Google Chrome stopped honoring it; strip any leftover entries cleanly.
+CHROME_STALE_FLAGS=(chrome google-chrome)
 
 browser_installed() {
   local bin
@@ -214,6 +234,23 @@ OLD_HOST_NAME="com.omarchy.slack_theme"
 OLD_MARKER="omarchy-slack-theme"
 OLD_SHARE_EXT="/usr/share/omarchy-slack-theme/extension"
 
+strip_flag_path() {
+  local file="$1" path="$2"
+  [[ -f $file ]] || return 1
+  grep -qF "$path" "$file" || return 1
+  # Drop the path from the comma list; delete the line if it was the only one.
+  sed -i --follow-symlinks \
+    -e "s|^\(--load-extension=.*\),$path\$|\1|" \
+    -e "s|^\(--load-extension=.*\),$path,|\1,|" \
+    -e "s|^--load-extension=$path,|--load-extension=|" \
+    -e "\|^--load-extension=$path\$|d" \
+    "$file"
+  # If we created this conf and our line was all it held, don't leave an empty
+  # file behind.
+  [[ -s $file ]] || rm -f "$file"
+  return 0
+}
+
 remove_legacy() {
   local dir entry name file cleaned=0
   for dir in "${BROWSER_PROFILE_DIRS[@]}"; do
@@ -227,17 +264,10 @@ remove_legacy() {
   fi
   for entry in "${FLAGS_TARGETS[@]}"; do
     name="${entry%%:*}"
-    file="$HOME/.config/$name-flags.conf"
-    [[ -f $file ]] || continue
-    grep -qF "$OLD_SHARE_EXT" "$file" || continue
-    sed -i --follow-symlinks \
-      -e "s|^\(--load-extension=.*\),$OLD_SHARE_EXT\$|\1|" \
-      -e "s|^\(--load-extension=.*\),$OLD_SHARE_EXT,|\1,|" \
-      -e "s|^--load-extension=$OLD_SHARE_EXT,|--load-extension=|" \
-      -e "\|^--load-extension=$OLD_SHARE_EXT\$|d" \
-      "$file"
-    [[ -s $file ]] || rm -f "$file"
-    cleaned=1
+    strip_flag_path "$HOME/.config/$name-flags.conf" "$OLD_SHARE_EXT" && cleaned=1
+  done
+  for name in "${CHROME_STALE_FLAGS[@]}"; do
+    strip_flag_path "$HOME/.config/$name-flags.conf" "$OLD_SHARE_EXT" && cleaned=1
   done
   ((cleaned)) && echo "  cleaned up old omarchy-slack-theme wiring"
   return 0
@@ -245,8 +275,24 @@ remove_legacy() {
 
 # ---------------------------------------------------------------- browser flags --
 
+clean_chrome_flags() {
+  local name file count=0 cleaned
+  for name in "${CHROME_STALE_FLAGS[@]}"; do
+    file="$HOME/.config/$name-flags.conf"
+    cleaned=0
+    strip_flag_path "$file" "$EXT_DIR" && cleaned=1
+    if [[ "$SHARE_DIR/extension" != "$EXT_DIR" ]]; then
+      strip_flag_path "$file" "$SHARE_DIR/extension" && cleaned=1
+    fi
+    ((cleaned)) && count=$((count + 1))
+  done
+  ((count)) && echo "  removed obsolete --load-extension from $count Chrome flags file(s)"
+  return 0
+}
+
 install_flags() {
   local entry name bins file count=0
+  clean_chrome_flags
   for entry in "${FLAGS_TARGETS[@]}"; do
     name="${entry%%:*}"
     bins="${entry#*:}"
@@ -263,29 +309,135 @@ install_flags() {
     fi
     count=$((count + 1))
   done
-  echo "  --load-extension added to $count browser flags file(s)"
+  if ((count)) || ! browser_installed "$CHROME_BINS"; then
+    echo "  --load-extension added to $count browser flags file(s)"
+  fi
 }
 
 remove_flags() {
   local entry name file count=0
   for entry in "${FLAGS_TARGETS[@]}"; do
     name="${entry%%:*}"
-    file="$HOME/.config/$name-flags.conf"
-    [[ -f $file ]] || continue
-    grep -qF "$EXT_DIR" "$file" || continue
-    # Drop our path from the comma list; delete the line if we were the only one.
-    sed -i --follow-symlinks \
-      -e "s|^\(--load-extension=.*\),$EXT_DIR\$|\1|" \
-      -e "s|^\(--load-extension=.*\),$EXT_DIR,|\1,|" \
-      -e "s|^--load-extension=$EXT_DIR,|--load-extension=|" \
-      -e "\|^--load-extension=$EXT_DIR\$|d" \
-      "$file"
-    # If we created this conf and our line was all it held, don't leave an empty
-    # file behind.
-    [[ -s $file ]] || rm -f "$file"
-    count=$((count + 1))
+    strip_flag_path "$HOME/.config/$name-flags.conf" "$EXT_DIR" && count=$((count + 1))
+  done
+  for name in "${CHROME_STALE_FLAGS[@]}"; do
+    strip_flag_path "$HOME/.config/$name-flags.conf" "$EXT_DIR" && count=$((count + 1))
   done
   echo "  --load-extension removed from $count browser flags file(s)"
+}
+
+# ---------------------------------------------- Google Chrome (external_crx) --
+
+# Branded Google Chrome ignores --load-extension, and on Linux it skips the
+# per-user External Extensions dir (chromium-only in chrome_paths.cc). Instead
+# it reads /usr/share/google-chrome/extensions/<id>.json pointing at a signed
+# CRX. A packaged install owns that JSON file directly; a git checkout writes
+# it here via sudo/pkexec.
+json_escape_str() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+crx_version() {
+  local manifest=""
+  if command -v bsdtar >/dev/null 2>&1 && [[ -f $CRX_FILE ]]; then
+    manifest=$(bsdtar -xOf "$CRX_FILE" manifest.json 2>/dev/null || true)
+  fi
+  if [[ -z $manifest && -f "$EXT_DIR/manifest.json" ]]; then
+    manifest=$(<"$EXT_DIR/manifest.json")
+  fi
+  printf '%s\n' "$manifest" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
+}
+
+chrome_ext_dir_writable() {
+  ((EUID == 0)) && return 0
+  local d="$CHROME_EXT_DIR"
+  while [[ ! -e $d && $d != "/" ]]; do
+    d=$(dirname -- "$d")
+  done
+  [[ -w $d ]]
+}
+
+run_chrome_ext_cmd() {
+  local reason="$1"
+  shift
+  if chrome_ext_dir_writable; then
+    "$@"
+  elif [[ -t 0 ]]; then
+    sudo "$@"
+  else
+    if command -v omarchy-shell >/dev/null 2>&1; then
+      omarchy-shell -q omarchy.polkit expect "$*" "$reason" || true
+    fi
+    pkexec "$@"
+  fi
+}
+
+install_chrome_ext() {
+  browser_installed "$CHROME_BINS" || return 0
+  if ((PACKAGED)); then
+    echo "  Google Chrome: registered via $CHROME_EXT_DIR (owned by the package)"
+    return 0
+  fi
+
+  if [[ ! -f $CRX_FILE ]]; then
+    echo "  Google Chrome: skipped — $CRX_FILE not found (run ./scripts/pack-crx.sh <key.pem>," >&2
+    echo "                 or load $EXT_DIR unpacked via Developer mode in chrome://extensions)" >&2
+    return 0
+  fi
+
+  local id ver escaped_crx dest tmp
+  id=$(pinned_ext_id) || {
+    echo "  Google Chrome: skipped — couldn't read pinned extension ID" >&2
+    return 0
+  }
+  ver=$(crx_version)
+  if [[ -z $ver ]]; then
+    echo "  Google Chrome: skipped — couldn't read version from $CRX_FILE" >&2
+    return 0
+  fi
+
+  escaped_crx=$(json_escape_str "$CRX_FILE")
+  dest="$CHROME_EXT_DIR/$id.json"
+  tmp=$(mktemp)
+  printf '{\n  "external_crx": "%s",\n  "external_version": "%s"\n}\n' \
+    "$escaped_crx" "$ver" >"$tmp"
+
+  if [[ -f $dest ]] && cmp -s "$tmp" "$dest"; then
+    rm -f "$tmp"
+    echo "  Google Chrome: $dest already up to date (v$ver)"
+    return 0
+  fi
+
+  if run_chrome_ext_cmd "Register Omarchy Web App Theme for Google Chrome" install -Dm644 "$tmp" "$dest"; then
+    echo "  Google Chrome: registered $dest (v$ver)"
+  else
+    echo "  Google Chrome: failed to write $dest (you can still load $EXT_DIR unpacked in Developer mode)" >&2
+  fi
+  rm -f "$tmp"
+}
+
+remove_chrome_ext() {
+  local id dest escaped_crx
+  id=$(pinned_ext_id) || return 0
+  dest="$CHROME_EXT_DIR/$id.json"
+  [[ -f $dest ]] || return 0
+
+  # Same ownership guard as remove_hook(): a git checkout's --uninstall must
+  # not delete the JSON owned by a packaged install (and vice versa).
+  escaped_crx=$(json_escape_str "$CRX_FILE")
+  if ! grep -qF "\"$escaped_crx\"" "$dest"; then
+    echo "  kept $dest (owned by another install)"
+    return 0
+  fi
+
+  if run_chrome_ext_cmd "Remove Omarchy Web App Theme from Google Chrome" rm -f "$dest"; then
+    echo "  removed $dest"
+  else
+    echo "  failed to remove $dest" >&2
+  fi
 }
 
 # --------------------------------------------------------------------- main --
@@ -293,6 +445,7 @@ remove_flags() {
 if ((DO_UNINSTALL)); then
   echo "Uninstalling Omarchy Web App Theme..."
   ((PACKAGED)) || remove_host_manifests
+  ((PACKAGED)) || remove_chrome_ext
   remove_hook
   remove_flags
   remove_legacy
@@ -335,18 +488,18 @@ fi
 install_hook
 if ((DO_FLAGS)); then
   install_flags
+  install_chrome_ext
 else
-  echo "  skipped browser flags (--no-flags)"
+  echo "  skipped browser registration (--no-flags)"
 fi
 
 echo
 echo "Done. Now:"
-echo "  1. Fully quit your browser (pkill brave), don't just close the window."
+echo "  1. Fully quit your browser (e.g. pkill chrome or pkill brave), don't just close the window."
 if ((DO_FLAGS)); then
   echo "  2. If you previously loaded extension/ by hand via Developer mode,"
-  echo "     remove it first — it and the --load-extension copy share the pinned"
-  echo "     ID $(ext_id)"
-  echo "     and only one of them will load."
+  echo "     remove it first — it shares the pinned ID $(ext_id)"
+  echo "     and only one copy will load."
 else
   echo "  2. Load $EXT_DIR unpacked via Developer mode."
 fi
