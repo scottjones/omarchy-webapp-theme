@@ -75,6 +75,24 @@ pinned_ext_id() {
 ext_id() {
   pinned_ext_id || printf 'the pinned ID'
 }
+
+pinned_ext_key() {
+  [[ -f "$EXT_DIR/manifest.json" ]] || return 1
+  sed -n 's/.*"key"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$EXT_DIR/manifest.json" | head -1
+}
+
+PINNED_KEY="$(pinned_ext_key || true)"
+
+json_escape_str() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+sed_escape() {
+  printf '%s' "$1" | sed 's/[][\.^$*|]/\\&/g'
+}
 MARKER="omarchy-webapp-theme"
 
 HOOKS_DIR="$HOME/.config/omarchy/hooks"
@@ -168,8 +186,10 @@ browser_installed() {
 # ------------------------------------------------------------ host manifests --
 
 install_host_manifests() {
-  local manifest dir count=0
-  manifest=$(sed "s|__HOST_PATH__|$HOST_SCRIPT|g" "$HOST_TEMPLATE")
+  local template manifest escaped_host dir count=0
+  template=$(<"$HOST_TEMPLATE")
+  escaped_host=$(json_escape_str "$HOST_SCRIPT")
+  manifest="${template//__HOST_PATH__/$escaped_host}"
   for dir in "${BROWSER_PROFILE_DIRS[@]}"; do
     mkdir -p "$dir/NativeMessagingHosts"
     printf '%s\n' "$manifest" >"$dir/NativeMessagingHosts/$HOST_NAME.json"
@@ -178,7 +198,15 @@ install_host_manifests() {
   echo "  native-messaging host registered in $count profile dir(s)"
 }
 
-remove_host_manifests() {
+# In Chromium-family browsers on Linux, per-user manifests under
+# ~/.config/<browser>/NativeMessagingHosts/ take precedence over the system-wide
+# manifests under /etc/.../native-messaging-hosts/ that the package owns. A
+# leftover per-user manifest from an earlier git-checkout ./install.sh (or a
+# restored browser profile backup) therefore shadows the package's /etc manifest
+# and points at an old or deleted checkout, silently breaking connectNative.
+# Remove any per-user manifests when activating the packaged install so the
+# system-wide ones actually take effect.
+clean_user_host_manifests() {
   local dir count=0
   for dir in "${BROWSER_PROFILE_DIRS[@]}"; do
     if [[ -f "$dir/NativeMessagingHosts/$HOST_NAME.json" ]]; then
@@ -186,7 +214,26 @@ remove_host_manifests() {
       count=$((count + 1))
     fi
   done
+  ((count)) && echo "  removed $count stale per-user host manifest(s) shadowing the package"
+  return 0
+}
+
+remove_host_manifests() {
+  local dir file escaped_host count=0 kept=0
+  escaped_host=$(json_escape_str "$HOST_SCRIPT")
+  for dir in "${BROWSER_PROFILE_DIRS[@]}"; do
+    file="$dir/NativeMessagingHosts/$HOST_NAME.json"
+    [[ -f $file ]] || continue
+    if ! grep -qF "\"$escaped_host\"" "$file"; then
+      kept=$((kept + 1))
+      continue
+    fi
+    rm -f "$file"
+    count=$((count + 1))
+  done
   echo "  removed $count host manifest(s)"
+  ((kept)) && echo "  kept $kept host manifest(s) (owned by another install)"
+  return 0
 }
 
 # --------------------------------------------------------------------- hook --
@@ -235,20 +282,61 @@ OLD_MARKER="omarchy-slack-theme"
 OLD_SHARE_EXT="/usr/share/omarchy-slack-theme/extension"
 
 strip_flag_path() {
-  local file="$1" path="$2"
+  local file="$1" path="$2" escaped
   [[ -f $file ]] || return 1
-  grep -qF "$path" "$file" || return 1
+  grep -qF -- "$path" "$file" || return 1
+  escaped=$(sed_escape "$path")
   # Drop the path from the comma list; delete the line if it was the only one.
   sed -i --follow-symlinks \
-    -e "s|^\(--load-extension=.*\),$path\$|\1|" \
-    -e "s|^\(--load-extension=.*\),$path,|\1,|" \
-    -e "s|^--load-extension=$path,|--load-extension=|" \
-    -e "\|^--load-extension=$path\$|d" \
+    -e "s|^\(--load-extension=.*\),$escaped\$|\1|" \
+    -e "s|^\(--load-extension=.*\),$escaped,|\1,|" \
+    -e "s|^--load-extension=$escaped,|--load-extension=|" \
+    -e "\|^--load-extension=$escaped\$|d" \
     "$file"
   # If we created this conf and our line was all it held, don't leave an empty
   # file behind.
   [[ -s $file ]] || rm -f "$file"
   return 0
+}
+
+# Match any --load-extension path belonging to an install of this extension
+# (packaged, a git checkout — even one that has since been deleted — or a legacy
+# omarchy-slack-theme checkout). Unrelated extensions are left alone.
+is_our_ext_path() {
+  local path="$1"
+  [[ $path == "$EXT_DIR" || $path == "$SHARE_DIR/extension" || $path == "$OLD_SHARE_EXT" ]] && return 0
+  [[ $path == */omarchy-webapp-theme/extension || $path == */omarchy-slack-theme/extension ]] && return 0
+  if [[ -n ${PINNED_KEY:-} && -f "$path/manifest.json" ]] && grep -qF "\"$PINNED_KEY\"" "$path/manifest.json"; then
+    return 0
+  fi
+  return 1
+}
+
+# Strip every --load-extension entry in $1 that belongs to us EXCEPT $2 (pass ""
+# to strip all of them, e.g. for Google Chrome). Returns 0 if anything changed.
+strip_other_ext_paths() {
+  local file="$1" keep="${2:-}" line list path cleaned=1
+  [[ -f $file ]] || return 1
+  local -a stale=()
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == --load-extension=* ]] || continue
+    list="${line#--load-extension=}"
+    local -a parts=()
+    IFS=, read -ra parts <<<"$list"
+    for path in "${parts[@]}"; do
+      [[ -n $path ]] || continue
+      [[ -n $keep && $path == "$keep" ]] && continue
+      if is_our_ext_path "$path"; then
+        stale+=("$path")
+      fi
+    done
+  done <"$file"
+  for path in "${stale[@]}"; do
+    if strip_flag_path "$file" "$path"; then
+      cleaned=0
+    fi
+  done
+  return "$cleaned"
 }
 
 remove_legacy() {
@@ -276,28 +364,33 @@ remove_legacy() {
 # ---------------------------------------------------------------- browser flags --
 
 clean_chrome_flags() {
-  local name file count=0 cleaned
+  local name file count=0
   for name in "${CHROME_STALE_FLAGS[@]}"; do
     file="$HOME/.config/$name-flags.conf"
-    cleaned=0
-    strip_flag_path "$file" "$EXT_DIR" && cleaned=1
-    if [[ "$SHARE_DIR/extension" != "$EXT_DIR" ]]; then
-      strip_flag_path "$file" "$SHARE_DIR/extension" && cleaned=1
-    fi
-    ((cleaned)) && count=$((count + 1))
+    strip_other_ext_paths "$file" "" && count=$((count + 1))
   done
   ((count)) && echo "  removed obsolete --load-extension from $count Chrome flags file(s)"
   return 0
 }
 
 install_flags() {
-  local entry name bins file count=0
+  local entry name bins file count=0 cleaned=0
   clean_chrome_flags
   for entry in "${FLAGS_TARGETS[@]}"; do
     name="${entry%%:*}"
     bins="${entry#*:}"
     file="$HOME/.config/$name-flags.conf"
     # Only touch a conf that already exists, or one whose browser is installed.
+    [[ -f $file ]] || browser_installed "$bins" || continue
+
+    # Drop any --load-extension path left behind by another install (switching
+    # between a git checkout and the AUR package, or restoring a backup from a
+    # deleted clone). Two copies with the same pinned ID collide, and a missing
+    # path pops an error dialog on every launch.
+    strip_other_ext_paths "$file" "$EXT_DIR" && cleaned=$((cleaned + 1))
+
+    # If the conf only existed because of a stale entry for a browser that
+    # isn't installed here, don't recreate it.
     [[ -f $file ]] || browser_installed "$bins" || continue
     [[ -f $file ]] || : >"$file"
 
@@ -309,6 +402,7 @@ install_flags() {
     fi
     count=$((count + 1))
   done
+  ((cleaned)) && echo "  removed stale --load-extension path from $cleaned browser flags file(s)"
   if ((count)) || ! browser_installed "$CHROME_BINS"; then
     echo "  --load-extension added to $count browser flags file(s)"
   fi
@@ -333,13 +427,6 @@ remove_flags() {
 # it reads /usr/share/google-chrome/extensions/<id>.json pointing at a signed
 # CRX. A packaged install owns that JSON file directly; a git checkout writes
 # it here via sudo/pkexec.
-json_escape_str() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  printf '%s' "$s"
-}
-
 crx_version() {
   local manifest=""
   if command -v bsdtar >/dev/null 2>&1 && [[ -f $CRX_FILE ]]; then
@@ -481,7 +568,8 @@ done
 echo "Setting up Omarchy Web App Theme..."
 remove_legacy
 if ((PACKAGED)); then
-  echo "  native-messaging host: /etc/chromium/native-messaging-hosts (owned by the package)"
+  clean_user_host_manifests
+  echo "  native-messaging host: /etc/{chromium,opt/chrome,opt/edge}/native-messaging-hosts (owned by the package)"
 else
   install_host_manifests
 fi
