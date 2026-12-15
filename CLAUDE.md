@@ -275,10 +275,12 @@ script.
   every running host via pidfiles in `$XDG_RUNTIME_DIR/omarchy-webapp-theme/`.
 - `install.sh` — takes no extension ID. Refuses on pre-Omarchy-4 (no
   `~/.local/state/omarchy/current`). Otherwise writes host manifests to every
-  Chromium-family profile dir, symlinks the hook into `hooks/theme-set.d/`,
-  adds `--load-extension` to the flags confs of installed Chromium/Brave/Edge/
-  Helium browsers (and strips any stale `--load-extension` left in Chrome's
-  flags confs), and registers `/usr/share/google-chrome/extensions/<id>.json`
+  Chromium-family profile dir (or, in packaged mode, removes stale per-user
+  host manifests that would shadow the package's `/etc` manifests), symlinks
+  the hook into `hooks/theme-set.d/`, adds `--load-extension` to the flags
+  confs of installed Chromium/Brave/Edge/Helium browsers (stripping stale
+  `--load-extension` paths from other installs and any left in Chrome's flags
+  confs), and registers `/usr/share/google-chrome/extensions/<id>.json`
   for Google Chrome (overrideable with `CHROME_EXT_DIR` for headless tests;
   owned by pacman in the AUR package). `--no-flags`, `--uninstall`. **Brave
   Origin is a separate browser, not a Brave channel** — its own package
