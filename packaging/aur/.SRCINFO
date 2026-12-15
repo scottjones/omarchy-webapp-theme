@@ -15,6 +15,6 @@ pkgbase = omarchy-webapp-theme
 	conflicts = omarchy-slack-theme
 	replaces = omarchy-slack-theme
 	source = omarchy-webapp-theme-0.3.11.tar.gz::https://github.com/scottjones/omarchy-webapp-theme/archive/refs/tags/v0.3.11.tar.gz
-	sha256sums = 79f95b5185d866f7bd5bdbd0aaa47ed37bcce1cb6f9926915b1d0b3ca4546e1d
+	sha256sums = 574281e9eb6fcbad5aeed314e94521cfd8531a1531f77739ae6d55d88629d644
 
 pkgname = omarchy-webapp-theme
